@@ -1,25 +1,7 @@
 import requests
-from bs4 import BeautifulSoup, NavigableString
+from bs4 import BeautifulSoup
 import re
-import xml.etree.ElementTree as ET
-
-def create_text_element(parent, tag, text):
-    el = ET.SubElement(parent, tag)
-    el.text = text if text is not None else ""
-    return el
-
-def indent(elem, level=0):
-    i = "\n" + level * "  "
-    if len(elem):
-        if not elem.text or not elem.text.strip():
-            elem.text = i + "  "
-        for e in elem:
-            indent(e, level+1)
-        if not elem.tail or not elem.tail.strip():
-            elem.tail = i
-    else:
-        if level and (not elem.tail or not elem.tail.strip()):
-            elem.tail = i
+import json
 
 def clean_line(s):
     """Clean markdown links, parentheses, stray URLs from a str line."""
@@ -27,6 +9,15 @@ def clean_line(s):
     s = re.sub(r"\([^\s)]+://[^\s)]+\)", '', s)  # Remove URLs in ()
     s = re.sub(r"http[s]?://\S+", "", s)
     return s.strip()
+
+def parse_float_safe(val):
+    """Safely parse a string to float, return None if invalid."""
+    if not val or not val.strip():
+        return None
+    try:
+        return float(val.strip())
+    except ValueError:
+        return None
 
 def parse_band_line_robust(line):
     """
@@ -118,15 +109,15 @@ def parse_band_line_robust(line):
             print(f"      FALLBACK: Single UV '{uvmax}' assigned to UVMAX")
         
         result = {
-            "BAND": band,
-            "BAND_CODE": band_code,
-            "A_CODE": a_code,
-            "B_CODE": b_code,
-            "C_CODE": c_code,
-            "D_CODE": d_code,
-            "FLUX_JY": flux,
-            "UVMIN_KLAMBDA": uvmin,
-            "UVMAX_KLAMBDA": uvmax,
+            "band": band,
+            "band_code": band_code,
+            "a_code": a_code,
+            "b_code": b_code,
+            "c_code": c_code,
+            "d_code": d_code,
+            "flux_jy": parse_float_safe(flux),
+            "uvmin_klambda": parse_float_safe(uvmin),
+            "uvmax_klambda": parse_float_safe(uvmax),
         }
         
         print(f"    Final result: UVMIN='{uvmin}', UVMAX='{uvmax}'")
@@ -137,8 +128,10 @@ def parse_band_line_robust(line):
         return None
 
 def parse_cal_block(block_lines):
+    """Parse a calibrator block and return a dictionary."""
     bands = []
-    header, b1950 = {}, {}
+    header = {}
+    b1950 = {}
     
     # Regex patterns for header parsing
     jheader_pat = re.compile(
@@ -166,13 +159,13 @@ def parse_cal_block(block_lines):
         if m:
             iau = m.group('iauname') or m.group('iauname2')
             header = {
-                "IAU_NAME": iau,
-                "EQUINOX": "J2000",
-                "PC": m.group('pc') or "",
-                "RA": m.group('ra') or "",
-                "DEC": m.group('dec') or "",
-                "POS_REF": m.group('posref') or "",
-                "ALT_NAME": m.group('altname') or "",
+                "iau_name": iau or "",
+                "equinox": "J2000",
+                "pc": m.group('pc') or "",
+                "ra": m.group('ra') or "",
+                "dec": m.group('dec') or "",
+                "pos_ref": m.group('posref') or "",
+                "alt_name": m.group('altname') or "",
             }
             print(f"    Found J2000 header: {iau}")
             continue
@@ -182,11 +175,11 @@ def parse_cal_block(block_lines):
         if m:
             iau = m.group('iauname') or m.group('iauname2')
             b1950 = {
-                "IAU_NAME": iau,
-                "EQUINOX": "B1950",
-                "PC": m.group('pc') or "",
-                "RA": m.group('ra') or "",
-                "DEC": m.group('dec') or "",
+                "iau_name": iau or "",
+                "equinox": "B1950",
+                "pc": m.group('pc') or "",
+                "ra": m.group('ra') or "",
+                "dec": m.group('dec') or "",
             }
             print(f"    Found B1950 header: {iau}")
             continue
@@ -197,33 +190,42 @@ def parse_cal_block(block_lines):
                 
             if band_data:
                 bands.append(band_data)
-                print(f"    Added band: {band_data['BAND']} code={band_data['BAND_CODE']} with antenna codes [{band_data['A_CODE']},{band_data['B_CODE']},{band_data['C_CODE']},{band_data['D_CODE']}], UVMIN={band_data['UVMIN_KLAMBDA']}, UVMAX={band_data['UVMAX_KLAMBDA']}")
+                print(f"    Added band: {band_data['band']} code={band_data['band_code']} with antenna codes [{band_data['a_code']},{band_data['b_code']},{band_data['c_code']},{band_data['d_code']}], UVMIN={band_data['uvmin_klambda']}, UVMAX={band_data['uvmax_klambda']}")
 
-    # Create XML structure
-    root = ET.Element("calibrator")
-    header_el = ET.SubElement(root, "header")
-    jheader_el = ET.SubElement(header_el, "j2000")
-    for tag in ["IAU_NAME","EQUINOX","PC","RA","DEC","POS_REF","ALT_NAME"]:
-        create_text_element(jheader_el, tag, header.get(tag, ""))
-    bheader_el = ET.SubElement(header_el, "b1950")
-    for tag in ["IAU_NAME","EQUINOX","PC","RA","DEC"]:
-        create_text_element(bheader_el, tag, b1950.get(tag,""))
-    bands_el = ET.SubElement(root, "bands")
-    for band in bands:
-        band_el = ET.SubElement(bands_el, "band")
-        for k in ["BAND","BAND_CODE","A_CODE", "B_CODE", "C_CODE", "D_CODE", "FLUX_JY", "UVMIN_KLAMBDA","UVMAX_KLAMBDA"]:
-            create_text_element(band_el, k, band.get(k,""))
+    # Create calibrator dictionary
+    calibrator = {
+        "header": {
+            "j2000": header if header else {
+                "iau_name": "",
+                "equinox": "J2000",
+                "pc": "",
+                "ra": "",
+                "dec": "",
+                "pos_ref": "",
+                "alt_name": ""
+            },
+            "b1950": b1950 if b1950 else {
+                "iau_name": "",
+                "equinox": "B1950",
+                "pc": "",
+                "ra": "",
+                "dec": ""
+            }
+        },
+        "bands": bands
+    }
     
-    print(f"Created XML for calibrator: {header.get('IAU_NAME', 'Unknown')} with {len(bands)} bands")
-    return root
+    print(f"Created calibrator: {header.get('iau_name', 'Unknown')} with {len(bands)} bands")
+    return calibrator
 
-def scrape_and_export_xml(url, xml_file="vla_calibrators_from_web_fixed.xml"):
+def scrape_and_export_json(url, json_file="vla_calibrators.json"):
+    """Scrape VLA calibrator list and export to JSON."""
     print(f"Scraping VLA calibrator list from: {url}")
     resp = requests.get(url)
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, 'html.parser')
 
-    results = []
+    calibrators = []
     in_block = False
     block_lines = []
     calibrator_count = 0
@@ -243,39 +245,114 @@ def scrape_and_export_xml(url, xml_file="vla_calibrators_from_web_fixed.xml"):
                 if idx+1 == len(lines) or not lines[idx+1].strip():
                     print(f"\n=== Processing calibrator {calibrator_count + 1} ===")
                     try:
-                        xmlnode = parse_cal_block(block_lines)
-                        results.append(xmlnode)
+                        calibrator = parse_cal_block(block_lines)
+                        calibrators.append(calibrator)
                         calibrator_count += 1
                     except Exception as e:
                         print(f"Error processing calibrator block: {e}")
                         print(f"Block lines were: {block_lines}")
                     in_block = False
 
-    # Create final XML
-    root = ET.Element("calibrators")
-    for node in results:
-        root.append(node)
-    indent(root)
-    tree = ET.ElementTree(root)
-    tree.write(xml_file, encoding="utf-8", xml_declaration=True)
-    print(f"\nExtracted {len(results)} calibrators. XML saved as {xml_file}")
+    # Create final JSON structure
+    data = {
+        "calibrators": calibrators
+    }
+    
+    # Write JSON with pretty formatting
+    with open(json_file, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    
+    print(f"\nExtracted {len(calibrators)} calibrators. JSON saved as {json_file}")
     
     # Print a summary of the first few calibrators
     print("\n=== SUMMARY ===")
-    for i, result in enumerate(results[:5]):
-        name = result.find('.//IAU_NAME')
-        name_text = name.text if name is not None else "Unknown"
-        bands = result.findall('.//band')
-        print(f"{i+1}. {name_text}: {len(bands)} bands")
+    for i, calib in enumerate(calibrators[:5]):
+        name = calib["header"]["j2000"].get("iau_name", "Unknown")
+        bands = calib.get("bands", [])
+        print(f"{i+1}. {name}: {len(bands)} bands")
         for band in bands[:3]:  # Show first 3 bands
-            band_name = band.find('BAND').text if band.find('BAND') is not None else ""
-            a_code = band.find('A_CODE').text if band.find('A_CODE') is not None else ""
-            b_code = band.find('B_CODE').text if band.find('B_CODE') is not None else ""
-            c_code = band.find('C_CODE').text if band.find('C_CODE') is not None else ""
-            d_code = band.find('D_CODE').text if band.find('D_CODE') is not None else ""
-            uvmin = band.find('UVMIN_KLAMBDA').text if band.find('UVMIN_KLAMBDA') is not None else ""
-            uvmax = band.find('UVMAX_KLAMBDA').text if band.find('UVMAX_KLAMBDA') is not None else ""
+            band_name = band.get("band", "")
+            a_code = band.get("a_code", "")
+            b_code = band.get("b_code", "")
+            c_code = band.get("c_code", "")
+            d_code = band.get("d_code", "")
+            uvmin = band.get("uvmin_klambda", "")
+            uvmax = band.get("uvmax_klambda", "")
             print(f"   {band_name}: Codes=[{a_code},{b_code},{c_code},{d_code}] UVMIN={uvmin}, UVMAX={uvmax}")
 
+def scrape_from_file(html_file, json_file="vla_calibrators.json"):
+    """Scrape VLA calibrator list from local HTML file and export to JSON."""
+    print(f"Reading VLA calibrator list from local file: {html_file}")
+    
+    with open(html_file, 'r', encoding='utf-8') as f:
+        html_content = f.read()
+    
+    soup = BeautifulSoup(html_content, 'html.parser')
+
+    calibrators = []
+    in_block = False
+    block_lines = []
+    calibrator_count = 0
+    
+    # Search every <pre> tag (calibrators are in preformatted blocks)
+    for pre in soup.find_all('pre'):
+        lines = pre.get_text().splitlines()
+        for idx, line in enumerate(lines):
+            # Every block starts with calibrator J2000 entry
+            if "J2000" in line:
+                in_block = True
+                block_lines = [line]
+                continue
+            if in_block:
+                block_lines.append(line)
+                # Each block ends with a blank line or EOF
+                if idx+1 == len(lines) or not lines[idx+1].strip():
+                    print(f"\n=== Processing calibrator {calibrator_count + 1} ===")
+                    try:
+                        calibrator = parse_cal_block(block_lines)
+                        calibrators.append(calibrator)
+                        calibrator_count += 1
+                    except Exception as e:
+                        print(f"Error processing calibrator block: {e}")
+                        print(f"Block lines were: {block_lines}")
+                    in_block = False
+
+    # Create final JSON structure
+    data = {
+        "calibrators": calibrators
+    }
+    
+    # Write JSON with pretty formatting
+    with open(json_file, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    
+    print(f"\nExtracted {len(calibrators)} calibrators. JSON saved as {json_file}")
+    
+    # Print a summary
+    print("\n=== SUMMARY ===")
+    for i, calib in enumerate(calibrators[:5]):
+        name = calib["header"]["j2000"].get("iau_name", "Unknown")
+        bands = calib.get("bands", [])
+        print(f"{i+1}. {name}: {len(bands)} bands")
+        for band in bands[:3]:
+            band_name = band.get("band", "")
+            a_code = band.get("a_code", "")
+            b_code = band.get("b_code", "")
+            c_code = band.get("c_code", "")
+            d_code = band.get("d_code", "")
+            uvmin = band.get("uvmin_klambda", "")
+            uvmax = band.get("uvmax_klambda", "")
+            print(f"   {band_name}: Codes=[{a_code},{b_code},{c_code},{d_code}] UVMIN={uvmin}, UVMAX={uvmax}")
+
+
 if __name__ == "__main__":
-    scrape_and_export_xml("https://science.nrao.edu/facilities/vla/observing/callist")
+    import sys
+    
+    if len(sys.argv) > 1:
+        # If argument provided, treat as local HTML file
+        html_file = sys.argv[1]
+        output_file = sys.argv[2] if len(sys.argv) > 2 else "vla_calibrators.json"
+        scrape_from_file(html_file, output_file)
+    else:
+        # Default: scrape from web
+        scrape_and_export_json("https://science.nrao.edu/facilities/vla/observing/callist")
